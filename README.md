@@ -93,6 +93,8 @@ cd Airpods-Battery-Linux
 ./install.sh
 ```
 
+Il faut l'éxécuter avec vôtre utilisateur d'utilisation
+
 Le script te pose quelques questions, sans paramètre à retenir :
 
 1. **Installer** ou **désinstaller**
