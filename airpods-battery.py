@@ -4,18 +4,24 @@ airpods-battery.py — batterie des AirPods dans une fenêtre façon macOS
 (coins arrondis, boutons rouge / jaune / vert, jauges rondes animées).
 
 Dépendances : sudo pacman -S python-bleak python-pyqt6
-Lancer (SANS sudo) : python3 airpods-gui.py
+Lancer (SANS sudo) : python3 airpods-battery.py
 
 Une icône apparaît dans la zone de notification (à côté du Bluetooth, de la
 batterie...) : clic gauche = afficher / masquer la fenêtre, clic droit = menu.
 
-Boutons : rouge = masquer (l'icône reste), jaune = masquer, vert = épingler
-(la fenêtre reste affichée au premier plan au lieu de se fermer quand on clique
-ailleurs). Glisse la fenêtre n'importe où pour la déplacer.
+Boutons : rouge = masquer (l'icône reste), vert = épingler, jaune = réduire.
+Non épinglée, la fenêtre est un petit popup qui se ferme quand on clique ailleurs
+(le jaune la masque). Épinglée, c'est une vraie fenêtre au premier plan, avec une
+entrée dans la barre des tâches (le jaune la réduit). Glisse la fenêtre
+n'importe où pour la déplacer.
+
+Le codec audio en cours (AAC, SBC...) est lu via `pactl` (PipeWire).
 
 Option : --hidden pour démarrer uniquement dans la zone de notification.
 """
 import asyncio
+import os
+import re
 import subprocess
 import sys
 import threading
@@ -28,12 +34,16 @@ from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication,
                          QPolygonF, QRegion)
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
+VERSION = "1.5.5"   # à garder identique au badge du README
+
 APPLE_ID = 0x004C
 RSSI_MIN = -70       # ignore les AirPods trop loin
 SCAN_SECONDS = 5     # durée d'un cycle de scan
 STALE_AFTER = 30     # secondes sans signal avant de griser
+CODEC_EVERY = 3      # secondes entre deux lectures du codec
 
-state = {"info": None, "ts": 0.0, "error": None, "name": None}
+state = {"info": None, "ts": 0.0, "error": None, "name": None,
+         "mac": None, "codec": None}
 lock = threading.Lock()
 
 
@@ -79,18 +89,69 @@ def get_rssi(device, adv):
     return None
 
 
-def find_device_name():
-    """Nom réel des AirPods appairés (ex. « AirPods Pro de Nathan »)."""
+def find_airpods():
+    """(adresse MAC, nom réel) des AirPods appairés, lus via bluetoothctl."""
     try:
         out = subprocess.run(["bluetoothctl", "devices"], capture_output=True,
                              text=True, timeout=4).stdout
         for line in out.splitlines():
             parts = line.split(" ", 2)
             if len(parts) == 3 and "airpods" in parts[2].lower():
-                return parts[2].strip()
+                return parts[1], parts[2].strip()
     except Exception:
         pass
+    return None, None
+
+
+# ---------- codec audio en cours ----------
+CODEC_NAMES = {"sbc": "SBC", "sbc_xq": "SBC-XQ", "aac": "AAC", "msbc": "mSBC",
+               "cvsd": "CVSD", "ldac": "LDAC", "aptx": "aptX", "aptx_hd": "aptX HD",
+               "lc3": "LC3"}
+PROFILE_NAMES = {"a2dp-sink": "A2DP", "headset-head-unit": "HFP"}
+
+
+def get_codec(mac):
+    """Codec audio Bluetooth en cours (PipeWire, via pactl). None si indisponible."""
+    try:
+        out = subprocess.run(["pactl", "list", "sinks"], capture_output=True, text=True,
+                             timeout=4, env={**os.environ, "LC_ALL": "C"}).stdout
+    except Exception:
+        return None
+    for block in re.split(r"(?m)^Sink #\d+", out):
+        addr = re.search(r'api\.bluez5\.address = "([^"]+)"', block)
+        codec = re.search(r'api\.bluez5\.codec = "([^"]+)"', block)
+        if not addr or not codec:
+            continue
+        conn = re.search(r'api\.bluez5\.connection = "([^"]+)"', block)
+        if conn and conn.group(1) == "disconnected":
+            continue
+        desc = re.search(r'device\.description = "([^"]*)"', block)
+        if mac:
+            ok = addr.group(1).upper() == mac.upper()
+        else:
+            ok = bool(desc) and "airpods" in desc.group(1).lower()
+        if not ok:
+            continue
+        prof = re.search(r'api\.bluez5\.profile = "([^"]+)"', block)
+        name = CODEC_NAMES.get(codec.group(1), codec.group(1).upper())
+        proto = PROFILE_NAMES.get(prof.group(1)) if prof else None
+        return f"{name} · {proto}" if proto else name
     return None
+
+
+def run_codec_poller():
+    while True:
+        with lock:
+            mac = state["mac"]
+        if not mac:                      # AirPods appairés après le lancement de l'appli
+            mac, name = find_airpods()
+            if mac:
+                with lock:
+                    state["mac"], state["name"] = mac, name
+        codec = get_codec(mac)
+        with lock:
+            state["codec"] = codec
+        time.sleep(CODEC_EVERY)
 
 
 # ---------- scan en arrière-plan ----------
@@ -127,9 +188,9 @@ async def scan_forever():
 
 
 def run_scanner():
-    name = find_device_name()
+    mac, name = find_airpods()
     with lock:
-        state["name"] = name
+        state["mac"], state["name"] = mac, name
     asyncio.run(scan_forever())
 
 
@@ -156,13 +217,16 @@ ITEMS = [("Gauche", "left"), ("Boîtier", "case"), ("Droit", "right")]
 
 # ---------- fenêtre façon macOS ----------
 class Card(QWidget):
-    W, H = 330, 190
+    W, H = 330, 212
     R = 12            # rayon des coins
+    # non épinglée : popup sans entrée dans la barre des tâches
+    # épinglée : vraie fenêtre au premier plan (réductible dans la barre des tâches)
+    FLAGS_POPUP = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+    FLAGS_PINNED = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
 
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint |
-                            Qt.WindowType.Tool)
+        self.setWindowFlags(self.FLAGS_POPUP)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
         self.setWindowTitle("AirPods")
@@ -179,6 +243,7 @@ class Card(QWidget):
         self.hover = False
         self.disp = {"left": 0.0, "right": 0.0, "case": 0.0}   # valeurs animées
         self.info, self.age, self.err, self.name = None, None, None, None
+        self.codec = None
 
         self.font_ = QFont()
         self.font_.setFamilies(["SF Pro Text", "Inter", "Noto Sans", "Sans Serif"])
@@ -189,9 +254,9 @@ class Card(QWidget):
 
     def tick(self):
         with lock:
-            info, ts, err, name = (state["info"], state["ts"],
-                                   state["error"], state["name"])
-        self.info, self.err, self.name = info, err, name
+            info, ts, err, name, codec = (state["info"], state["ts"], state["error"],
+                                          state["name"], state["codec"])
+        self.info, self.err, self.name, self.codec = info, err, name, codec
         self.age = (time.time() - ts) if info else None
         for key in self.disp:
             target = (info[key][0] or 0) if info else 0
@@ -237,6 +302,15 @@ class Card(QWidget):
             self.last_auto_hide = time.monotonic()
             self.hide()
 
+    def set_pinned(self, pinned):
+        self.pinned = pinned
+        pos = self.pos()
+        self.setWindowFlags(self.FLAGS_PINNED if pinned else self.FLAGS_POPUP)
+        self.move(pos)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def mousePressEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton:
             return
@@ -244,11 +318,10 @@ class Card(QWidget):
         if i == 0:
             self.hide() if self.tray_ok else QApplication.quit()
         elif i == 1:
-            self.hide() if self.tray_ok else self.showMinimized()
+            # épinglée = vraie fenêtre : on la réduit ; sinon (popup) on la masque
+            self.showMinimized() if (self.pinned or not self.tray_ok) else self.hide()
         elif i == 2:
-            self.pinned = not self.pinned
-            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.pinned)
-            self.show()
+            self.set_pinned(not self.pinned)
         elif self.windowHandle():
             self.windowHandle().startSystemMove()
 
@@ -278,6 +351,15 @@ class Card(QWidget):
         title = QFontMetrics(f).elidedText(title, Qt.TextElideMode.ElideRight, W - 150)
         p.setPen(QColor(255, 255, 255, 170))
         p.drawText(QRectF(0, 0, W, 38), Qt.AlignmentFlag.AlignCenter, title)
+
+        # version de l'appli (en haut à droite)
+        vnf = QFont(self.font_)
+        vnf.setPixelSize(11)
+        p.setFont(vnf)
+        p.setPen(QColor(255, 255, 255, 95))
+        p.drawText(QRectF(W - 72, 0, 58, 38),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"v{VERSION}")
 
         # boutons rouge / jaune / vert
         for i, col in enumerate(LIGHTS):
@@ -346,6 +428,14 @@ class Card(QWidget):
             p.setPen(QColor(255, 255, 255, 200))
             p.drawText(QRectF(cx - cell / 2, cy + d / 2 + 6, cell, 18),
                        Qt.AlignmentFlag.AlignCenter, label)
+
+        # codec audio en cours
+        cf = QFont(self.font_)
+        cf.setPixelSize(12)
+        p.setFont(cf)
+        p.setPen(QColor(255, 255, 255, 175 if self.codec else 100))
+        p.drawText(QRectF(0, cy + d / 2 + 30, W, 18), Qt.AlignmentFlag.AlignCenter,
+                   f"Codec : {self.codec}" if self.codec else "Codec : indisponible")
 
         # état en bas
         if self.err:
@@ -422,7 +512,11 @@ class Tray:
 
     def toggle(self):
         c = self.card
-        if c.isVisible():
+        if c.isMinimized():                      # réduite dans la barre des tâches
+            c.showNormal()
+            c.raise_()
+            c.activateWindow()
+        elif c.isVisible():
             c.hide()
         elif time.monotonic() - c.last_auto_hide > 0.4:   # évite le « réouvre aussitôt »
             self.show_popup()
@@ -472,6 +566,7 @@ class Tray:
 
 def main():
     threading.Thread(target=run_scanner, daemon=True).start()
+    threading.Thread(target=run_codec_poller, daemon=True).start()
     app = QApplication(sys.argv)
     app.setApplicationName("AirPods")
     app.setDesktopFileName("airpods-battery")
