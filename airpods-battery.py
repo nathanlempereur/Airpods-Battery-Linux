@@ -34,7 +34,7 @@ from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication,
                          QPolygonF, QRegion)
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-VERSION = "1.5.5"   # à garder identique au badge du README
+VERSION = "1.7.0"   # à garder identique au badge du README
 
 APPLE_ID = 0x004C
 RSSI_MIN = -70       # ignore les AirPods trop loin

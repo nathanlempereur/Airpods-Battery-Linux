@@ -1,4 +1,4 @@
-# AirPods Battery Linux V.1.5.5
+# AirPods Battery Linux V.1.7.0
 
 ![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)
 ![Status](https://img.shields.io/badge/status-Libre-orange)
@@ -54,7 +54,7 @@ Si plusieurs appareils Apple émettent à proximité, c'est le signal le plus fo
 | Système                              | Statut | Remarque                                                                                                            |
 | ------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------- |
 | Garuda Linux                         | ✅     | Testé                                                                                                               |
-| Arch Linux, EndeavourOS, Manjaro     | 🟡     | Mêmes paquets que Garuda                                                                                            |
+| Arch Linux, EndeavourOS, Manjaro     | ✅     | Mêmes paquets que Garuda                                                                                            |
 | Debian, Ubuntu, Linux Mint, Pop!\_OS | ✅     | Paquets `python3-pyqt6` et `python3-bleak` (ou `pip install bleak`)                                                 |
 | Fedora, openSUSE                     | 🟡     | Équivalents des paquets Python ci-dessus, ou `pip`                                                                  |
 | Windows                              | ❔     | Non prévu : `bleak` et PyQt6 existent, mais l'appli n'a pas été essayée et le nom réel des AirPods ne serait pas lu |
