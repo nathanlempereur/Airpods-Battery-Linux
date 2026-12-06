@@ -11,6 +11,8 @@
 ![Linux](https://img.shields.io/badge/Manjaro-success)
 ![Linux](https://img.shields.io/badge/Mint-success)
 ![Linux](https://img.shields.io/badge/Pop!_OS-success)
+![Linux](https://img.shields.io/badge/Windows-error)
+![Linux](https://img.shields.io/badge/MAC-error)
 
 ![Linux](https://img.shields.io/badge/KDE-success)
 ![Linux](https://img.shields.io/badge/XFCE-success)
