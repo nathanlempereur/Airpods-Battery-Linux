@@ -17,6 +17,8 @@ Développé et utilisé sur **Garuda Linux (base Arch)** avec des **AirPods Pro 
 
 - Jauges rondes animées, avec un dégradé vert → jaune → orange → rouge selon le niveau
 - Affichage du Codec en cours d'utilisation
+- Chanement du Codec
+- Affichage et ajustement du volume
 - Icône dans la zone de notification (niveau le plus bas + infobulle détaillée)
 - Fenêtre sans bordure aux coins arrondis, boutons rouge / jaune / vert
   (rouge et jaune masquent, vert épingle au premier plan)
