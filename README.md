@@ -1,8 +1,13 @@
-# AirPods Battery Linux V.1.8.0
+# AirPods Battery Linux V.1.8.2
 
-![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)
+![Version](https://img.shields.io/badge/version-1.8.2-blue.svg)
 ![Status](https://img.shields.io/badge/status-Libre-orange)
 ![Linux](https://img.shields.io/badge/Arch-compatible-success)
+![Linux](https://img.shields.io/badge/Debian-compatible-success)
+![Linux](https://img.shields.io/badge/Ubuntu-compatible-success)
+![Linux](https://img.shields.io/badge/KDE-compatible-success)
+![Linux](https://img.shields.io/badge/Wayland-compatible-success)
+![Linux](https://img.shields.io/badge/X11-compatible-success)
 
 Affiche la batterie de tes **AirPods** (écouteur gauche, droit, boîtier) sous Linux,
 dans une petite fenêtre façon macOS et une icône de la zone de notification.

@@ -21,7 +21,9 @@ le volume des AirPods (clic, glisser ou molette).
 
 Option : --hidden pour démarrer uniquement dans la zone de notification.
 """
+
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -37,7 +39,7 @@ from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication,
                          QPolygonF, QRegion)
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-VERSION = "1.8.0"   # à garder identique au badge du README
+VERSION = "1.8.2"  # à garder identique au badge du README
 
 APPLE_ID = 0x004C
 RSSI_MIN = -70       # ignore les AirPods trop loin
@@ -48,6 +50,8 @@ CODEC_EVERY = 2      # secondes entre deux lectures du codec et du volume
 state = {"info": None, "ts": 0.0, "error": None, "name": None, "mac": None,
          "codec": None, "codec_id": None, "codecs": [], "sink": None, "volume": None}
 lock = threading.Lock()
+pactl_executor = ThreadPoolExecutor(max_workers=1)
+poller_wakeup = threading.Event()
 
 
 # ---------- décodage BLE ----------
@@ -107,9 +111,37 @@ def find_airpods():
 
 
 # ---------- audio Bluetooth : codec et volume (PipeWire, via pactl) ----------
-CODEC_NAMES = {"sbc": "SBC", "sbc_xq": "SBC-XQ", "aac": "AAC", "msbc": "mSBC",
-               "cvsd": "CVSD", "ldac": "LDAC", "aptx": "aptX", "aptx_hd": "aptX HD",
-               "lc3": "LC3"}
+CODEC_NAMES = {
+    "sbc": "SBC", "1": "SBC",
+    "sbc_xq": "SBC-XQ", "2": "SBC-XQ",
+    "aac": "AAC", "4": "AAC",
+    "aptx": "aptX", "8": "aptX",
+    "aptx_hd": "aptX HD", "16": "aptX HD",
+    "ldac": "LDAC", "32": "LDAC",
+    "aptx_ll": "aptX LL", "64": "aptX LL",
+    "faststream": "FastStream", "128": "FastStream",
+    "lc3plus_hr": "LC3plus HR", "256": "LC3plus HR",
+    "opus_05": "Opus", "opus": "Opus", "512": "Opus",
+    "lc3": "LC3", "1024": "LC3",
+    "msbc": "mSBC", "2048": "mSBC",
+    "cvsd": "CVSD", "4096": "CVSD",
+}
+CODEC_TO_PIPEWIRE_ID = {
+    "sbc": "1",
+    "sbc_xq": "2",
+    "aac": "4",
+    "aptx": "8",
+    "aptx_hd": "16",
+    "ldac": "32",
+    "aptx_ll": "64",
+    "faststream": "128",
+    "lc3plus_hr": "256",
+    "opus_05": "512",
+    "opus": "512",
+    "lc3": "1024",
+    "msbc": "2048",
+    "cvsd": "4096",
+}
 PROFILE_NAMES = {"a2dp-sink": "A2DP", "headset-head-unit": "HFP"}
 PACTL_ENV = {**os.environ, "LC_ALL": "C"}
 
@@ -121,63 +153,76 @@ def card_name(mac):
 def find_sink(mac):
     """Sink Bluetooth des AirPods : {'sink', 'codec', 'profile', 'volume'} ou None."""
     try:
-        out = subprocess.run(["pactl", "list", "sinks"], capture_output=True, text=True,
+        out = subprocess.run(["pactl", "-f", "json", "list", "sinks"],
+                             capture_output=True, text=True,
                              timeout=4, env=PACTL_ENV).stdout
+        sinks = json.loads(out)
     except Exception:
         return None
-    for block in re.split(r"(?m)^Sink #\d+", out):
-        addr = re.search(r'api\.bluez5\.address = "([^"]+)"', block)
-        codec = re.search(r'api\.bluez5\.codec = "([^"]+)"', block)
+
+    for sink in sinks:
+        props = sink.get("properties", {})
+        addr = props.get("api.bluez5.address")
+        codec = props.get("api.bluez5.codec")
         if not addr or not codec:
             continue
-        conn = re.search(r'api\.bluez5\.connection = "([^"]+)"', block)
-        if conn and conn.group(1) == "disconnected":
+        if props.get("api.bluez5.connection") == "disconnected":
             continue
-        desc = re.search(r'device\.description = "([^"]*)"', block)
+        desc = props.get("device.description", "")
         if mac:
-            ok = addr.group(1).upper() == mac.upper()
+            ok = addr.upper() == mac.upper()
         else:
-            ok = bool(desc) and "airpods" in desc.group(1).lower()
+            ok = "airpods" in desc.lower()
         if not ok:
             continue
-        name = re.search(r"(?m)^[ \t]*Name:[ \t]*(\S+)", block)
-        prof = re.search(r'api\.bluez5\.profile = "([^"]+)"', block)
-        vol = re.search(r"(?m)^[ \t]*Volume:.*?(\d+)%", block)
-        return {"sink": name.group(1) if name else None,
-                "codec": codec.group(1),
-                "profile": prof.group(1) if prof else None,
-                "volume": int(vol.group(1)) if vol else None}
+
+        vol_pct = None
+        for ch in sink.get("volume", {}).values():
+            pct_str = ch.get("value_percent", "").rstrip("%")
+            if pct_str.isdigit():
+                vol_pct = int(pct_str)
+                break
+
+        return {
+            "sink": sink.get("name"),
+            "codec": codec,
+            "profile": props.get("api.bluez5.profile"),
+            "volume": vol_pct,
+        }
     return None
 
 
 def label_codec(codec, profile):
-    name = CODEC_NAMES.get(codec, codec.upper())
+    name = CODEC_NAMES.get(str(codec).lower(), str(codec).upper())
     proto = PROFILE_NAMES.get(profile) if profile else None
     return f"{name} · {proto}" if proto else name
 
 
-def get_codec(mac):
-    """Codec audio Bluetooth en cours, sous forme de texte. None si indisponible."""
-    sink = find_sink(mac)
-    return label_codec(sink["codec"], sink["profile"]) if sink else None
-
-
 def list_codecs(mac):
-    """Codecs proposés par la carte Bluetooth (identifiants). [] si indisponible."""
+    """Codecs proposés par la carte Bluetooth : liste de tuples (raw_id, label)."""
     if not mac:
         return []
     try:
         out = subprocess.run(["pactl", "send-message", f"/card/{card_name(mac)}/bluez",
                               "list-codecs"], capture_output=True, text=True,
                              timeout=4, env=PACTL_ENV).stdout
+        data = json.loads(out)
     except Exception:
         return []
-    try:
-        data = json.loads(out)
-        names = [d.get("name") if isinstance(d, dict) else str(d) for d in data]
-    except Exception:
-        names = re.findall(r'"name"\s*:\s*"([^"]+)"', out)
-    return [n for n in names if n]
+
+    result = []
+    for d in data:
+        if isinstance(d, dict):
+            raw_id = d.get("name") if d.get("name") is not None else d.get("id")
+            if raw_id is None:
+                continue
+            key = str(raw_id).strip().lower()
+            label = d.get("description") or CODEC_NAMES.get(key, str(raw_id).upper())
+            result.append((raw_id, label))
+        elif d is not None:
+            key = str(d).strip().lower()
+            result.append((d, CODEC_NAMES.get(key, str(d).upper())))
+    return result
 
 
 def switch_codec(mac, codec_id):
@@ -187,6 +232,8 @@ def switch_codec(mac, codec_id):
                        capture_output=True, text=True, timeout=6, env=PACTL_ENV)
     except Exception:
         pass
+    finally:
+        poller_wakeup.set()
 
 
 def set_volume(sink, percent):
@@ -198,7 +245,7 @@ def set_volume(sink, percent):
 
 
 def run_async(fn, *args):
-    threading.Thread(target=fn, args=args, daemon=True).start()
+    pactl_executor.submit(fn, *args)
 
 
 def run_codec_poller():
@@ -206,7 +253,7 @@ def run_codec_poller():
     while True:
         with lock:
             mac = state["mac"]
-        if not mac:                      # AirPods appairés après le lancement de l'appli
+        if not mac:  # AirPods appairés après le lancement de l'appli
             mac, name = find_airpods()
             if mac:
                 with lock:
@@ -214,7 +261,7 @@ def run_codec_poller():
         sink = find_sink(mac)
         if sink:
             key = (mac, sink["profile"])
-            if key != cache_key or not cache_codecs:   # liste relue seulement si besoin
+            if key != cache_key or not cache_codecs:  # liste relue seulement si besoin
                 cache_key, cache_codecs = key, list_codecs(mac)
             codecs = cache_codecs
         else:
@@ -225,7 +272,8 @@ def run_codec_poller():
             state["codecs"] = codecs
             state["sink"] = sink["sink"] if sink else None
             state["volume"] = sink["volume"] if sink else None
-        time.sleep(CODEC_EVERY)
+        poller_wakeup.wait(CODEC_EVERY)
+        poller_wakeup.clear()
 
 
 # ---------- scan en arrière-plan ----------
@@ -271,7 +319,7 @@ def run_scanner():
 # ---------- couleurs ----------
 RED = QColor(255, 69, 58)
 GRAY = QColor(142, 142, 147)
-PURPLE = QColor(191, 90, 242)   # barre de volume
+PURPLE = QColor(191, 90, 242)  # barre de volume
 LIGHTS = [QColor("#ff5f57"), QColor("#febc2e"), QColor("#28c840")]  # fermer, réduire, épingler
 # dégradé de la jauge : plein = vert, puis jaune, orange, rouge quand ça descend
 STOPS = [(0, (255, 69, 58)), (25, (255, 159, 10)), (50, (255, 214, 10)),
@@ -301,7 +349,7 @@ QMenu::item:disabled { color: #8e8e93; }
 # ---------- fenêtre façon macOS ----------
 class Card(QWidget):
     W, H = 330, 246
-    R = 12            # rayon des coins
+    R = 12  # rayon des coins
     # non épinglée : popup sans entrée dans la barre des tâches
     # épinglée : vraie fenêtre au premier plan (réductible dans la barre des tâches)
     FLAGS_POPUP = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
@@ -324,7 +372,7 @@ class Card(QWidget):
         self.tray_ok = False
         self.last_auto_hide = 0.0
         self.hover = False
-        self.disp = {"left": 0.0, "right": 0.0, "case": 0.0}   # valeurs animées
+        self.disp = {"left": 0.0, "right": 0.0, "case": 0.0}  # valeurs animées
         self.info, self.age, self.err, self.name = None, None, None, None
         self.codec, self.codec_id, self.codecs, self.sink = None, None, [], None
         self.volume, self.vol_disp = None, 0.0
@@ -375,8 +423,8 @@ class Card(QWidget):
         return QRectF(8, 7, 66, 24)
 
     # -- géométrie du codec et du volume --
-    CODEC_Y = 158          # ligne du codec
-    VOL_Y = 196            # centre de la barre de volume
+    CODEC_Y = 158  # ligne du codec
+    VOL_Y = 196    # centre de la barre de volume
 
     def _codec_text(self):
         if time.monotonic() < self.switching_until:
@@ -407,7 +455,7 @@ class Card(QWidget):
 
     def _apply_volume(self, v, final=False):
         self.volume = v
-        self.vol_hold_until = time.monotonic() + 2.0      # évite que la lecture le « remette »
+        self.vol_hold_until = time.monotonic() + 2.0  # évite que la lecture le « remette »
         now = time.monotonic()
         if self.sink and (final or now - self.vol_last_send > 0.08):
             self.vol_last_send = now
@@ -421,20 +469,26 @@ class Card(QWidget):
         if not self.codecs:
             menu.addAction("Liste des codecs indisponible").setEnabled(False)
         else:
-            for cid in self.codecs:
-                act = menu.addAction(CODEC_NAMES.get(cid, cid.upper()))
+            cur_key = str(self.codec_id or "").lower()
+            cur_num = CODEC_TO_PIPEWIRE_ID.get(cur_key, cur_key)
+            for raw_id, label in self.codecs:
+                act = menu.addAction(label)
                 act.setCheckable(True)
-                act.setChecked(cid == self.codec_id)
-                act.setData(cid)
+                rid_str = str(raw_id).strip().lower()
+                is_current = (rid_str == cur_key or rid_str == cur_num)
+                act.setChecked(is_current)
+                act.setData((raw_id, is_current))
         box = self._codec_layout()[3]
         self.menu_open = True
         chosen = menu.exec(self.mapToGlobal(box.bottomLeft().toPoint()))
         self.menu_open = False
         self.activateWindow()
-        cid = chosen.data() if chosen is not None else None
-        if cid and cid != self.codec_id and mac:
-            self.switching_until = time.monotonic() + 3.0
-            run_async(switch_codec, mac, cid)
+        data = chosen.data() if chosen is not None else None
+        if data and mac:
+            raw_id, is_current = data
+            if not is_current:
+                self.switching_until = time.monotonic() + 3.0
+                run_async(switch_codec, mac, raw_id)
 
     def wheelEvent(self, e):
         if self.sink and self.volume is not None and self.vol_hit_rect().contains(e.position()):
@@ -469,7 +523,7 @@ class Card(QWidget):
         return super().event(e)
 
     def _auto_hide(self):
-        if (self.isVisible() and not self.pinned and not self.menu_open\
+        if (self.isVisible() and not self.pinned and not self.menu_open
                 and not self.isActiveWindow()):
             self.last_auto_hide = time.monotonic()
             self.hide()
@@ -716,13 +770,13 @@ class Tray:
 
     def toggle(self):
         c = self.card
-        if c.isMinimized():                      # réduite dans la barre des tâches
+        if c.isMinimized():  # réduite dans la barre des tâches
             c.showNormal()
             c.raise_()
             c.activateWindow()
         elif c.isVisible():
             c.hide()
-        elif time.monotonic() - c.last_auto_hide > 0.4:   # évite le « réouvre aussitôt »
+        elif time.monotonic() - c.last_auto_hide > 0.4:  # évite le « réouvre aussitôt »
             self.show_popup()
 
     def show_popup(self):
@@ -735,7 +789,7 @@ class Tray:
         if has_geo:
             x = g.center().x() - c.W // 2
             y = g.bottom() + 8 if g.center().y() < sg.center().y() else g.top() - c.H - 8
-        else:                                   # position inconnue : coin haut droit
+        else:  # position inconnue : coin haut droit
             x, y = sg.right() - c.W - 12, sg.top() + 12
         x = max(sg.left() + 8, min(x, sg.right() - c.W - 8))
         y = max(sg.top() + 8, min(y, sg.bottom() - c.H - 8))
@@ -781,7 +835,7 @@ def main():
     tray = Tray(card) if card.tray_ok else None
     if "--hidden" not in sys.argv or tray is None:
         if tray:
-            QTimer.singleShot(400, tray.show_popup)   # laisse l'icône s'enregistrer
+            QTimer.singleShot(400, tray.show_popup)  # laisse l'icône s'enregistrer
         else:
             card.show()
     sys.exit(app.exec())
