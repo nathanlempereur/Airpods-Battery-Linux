@@ -14,7 +14,7 @@ dans une petite fenêtre façon macOS et une icône de la zone de notification.
 
 Développé et utilisé sur **Garuda Linux (base Arch)** avec des **AirPods Pro 3**.
 
-![alt text](image-1.png)
+![alt text](image.png)
 
 <img width="546" height="41" alt="image" src="https://github.com/user-attachments/assets/3ed5fd91-a4aa-4e17-8059-e99c258df805" />
 
