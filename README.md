@@ -11,8 +11,8 @@
 ![Linux](https://img.shields.io/badge/Manjaro-success)
 ![Linux](https://img.shields.io/badge/Mint-success)
 ![Linux](https://img.shields.io/badge/Pop!_OS-success)
-![Linux](https://img.shields.io/badge/Windows-error)
-![Linux](https://img.shields.io/badge/MAC-error)
+![Linux](https://img.shields.io/badge/Windows-red)
+![Linux](https://img.shields.io/badge/MAC-red)
 
 ![Linux](https://img.shields.io/badge/KDE-success)
 ![Linux](https://img.shields.io/badge/XFCE-success)
@@ -75,8 +75,8 @@ Si plusieurs appareils Apple émettent à proximité, c'est le signal le plus fo
 | Arch Linux, EndeavourOS, Manjaro     | ✅     | Mêmes paquets que Garuda                                                                                            |
 | Debian, Ubuntu, Linux Mint, Pop!\_OS | ✅     | Paquets `python3-pyqt6` et `python3-bleak` (ou `pip install bleak`)                                                 |
 | Fedora, openSUSE                     | 🟡     | Équivalents des paquets Python ci-dessus, ou `pip`                                                                  |
-| Windows                              | ❔     | Non prévu : `bleak` et PyQt6 existent, mais l'appli n'a pas été essayée et le nom réel des AirPods ne serait pas lu |
-| macOS                                | ❔     | Non prévu (macOS affiche déjà la batterie nativement)                                                               |
+| Windows                              | ❌     | Non prévu : `bleak` et PyQt6 existent, mais l'appli n'a pas été essayée et le nom réel des AirPods ne serait pas lu |
+| macOS                                | ❌     | Non prévu (macOS affiche déjà la batterie nativement)                                                               |
 
 Prérequis : Linux avec **BlueZ** (service `bluetooth` actif, commande `bluetoothctl` pour lire le nom
 réel des AirPods et pour le lancement à la connexion), un adaptateur **Bluetooth 4.0 ou plus**
