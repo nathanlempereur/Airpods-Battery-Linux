@@ -26,7 +26,6 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -39,7 +38,7 @@ from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication,
                          QPolygonF, QRegion)
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-VERSION = "1.8.2"  # à garder identique au badge du README
+VERSION = "1.8.5"  # à garder identique au badge du README
 
 APPLE_ID = 0x004C
 RSSI_MIN = -70       # ignore les AirPods trop loin
@@ -378,6 +377,7 @@ class Card(QWidget):
         self.volume, self.vol_disp = None, 0.0
         self.vol_drag, self.vol_hold_until, self.vol_last_send = False, 0.0, 0.0
         self.menu_open, self.switching_until = False, 0.0
+        self.on_volume_ui_change = None
 
         self.font_ = QFont()
         self.font_.setFamilies(["SF Pro Text", "Inter", "Noto Sans", "Sans Serif"])
@@ -456,6 +456,8 @@ class Card(QWidget):
     def _apply_volume(self, v, final=False):
         self.volume = v
         self.vol_hold_until = time.monotonic() + 2.0  # évite que la lecture le « remette »
+        if self.on_volume_ui_change:
+            self.on_volume_ui_change()
         now = time.monotonic()
         if self.sink and (final or now - self.vol_last_send > 0.08):
             self.vol_last_send = now
@@ -745,6 +747,7 @@ class Tray:
         self.tray = QSystemTrayIcon()
         self.tray.setIcon(make_icon(None, True))
         self.tray.setToolTip("AirPods — recherche…")
+        self.card.on_volume_ui_change = self.refresh
 
         menu = QMenu()
         act_show = QAction("Afficher / masquer", menu)
@@ -815,8 +818,11 @@ class Tray:
             def fmt(k):
                 v, ch = info[k]
                 return "?" if v is None else f"{v}%" + (" ⚡" if ch else "")
-            tip = (f"{name}\nGauche {fmt('left')} · Droit {fmt('right')}\n"
-                   f"Boîtier {fmt('case')}")
+            tip = (f"{name}\nGauche {fmt('left')}\n"
+                   f"Boîtier {fmt('case')}\n"
+                   f"Droit {fmt('right')}")
+            if c.sink is not None and c.volume is not None:
+                tip += f"\nVolume {int(round(c.volume))}%"
             if stale:
                 tip += "\n(signal perdu)"
         self.tray.setToolTip(tip)

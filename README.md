@@ -1,18 +1,27 @@
-# AirPods Battery Linux V.1.8.2
+# AirPods Battery Linux V.1.8.5
 
-![Version](https://img.shields.io/badge/version-1.8.2-blue.svg)
+![Version](https://img.shields.io/badge/version-1.8.5-blue.svg)
 ![Status](https://img.shields.io/badge/status-Libre-orange)
-![Linux](https://img.shields.io/badge/Arch-compatible-success)
-![Linux](https://img.shields.io/badge/Debian-compatible-success)
-![Linux](https://img.shields.io/badge/Ubuntu-compatible-success)
-![Linux](https://img.shields.io/badge/KDE-compatible-success)
-![Linux](https://img.shields.io/badge/Wayland-compatible-success)
-![Linux](https://img.shields.io/badge/X11-compatible-success)
+![Linux](https://img.shields.io/badge/PipeWire-compatible-success)
+
+![Linux](https://img.shields.io/badge/Arch-success)
+![Linux](https://img.shields.io/badge/Debian-success)
+![Linux](https://img.shields.io/badge/Ubuntu-success)
+![Linux](https://img.shields.io/badge/EndeavourOS-success)
+![Linux](https://img.shields.io/badge/Manjaro-success)
+![Linux](https://img.shields.io/badge/Mint-success)
+![Linux](https://img.shields.io/badge/Pop!_OS-success)
+
+![Linux](https://img.shields.io/badge/KDE-success)
+![Linux](https://img.shields.io/badge/XFCE-success)
+![Linux](https://img.shields.io/badge/Mocca-success)
+![Linux](https://img.shields.io/badge/Wayland-success)
+![Linux](https://img.shields.io/badge/X11-success)
 
 Affiche la batterie de tes **AirPods** (écouteur gauche, droit, boîtier) sous Linux,
 dans une petite fenêtre façon macOS et une icône de la zone de notification.
 
-Développé et utilisé sur **Garuda Linux (base Arch)** avec des **AirPods Pro 3**.
+Développé et utilisé sur **Garuda Linux (base Arch)** et **Debian13 KDE Plasma 6 Wayland** avec des **AirPods Pro 3**.
 
 ![alt text](image.png)
 
@@ -89,7 +98,13 @@ Dépendances (Arch / Garuda / Manjaro) :
 sudo pacman -S python-bleak python-pyqt6
 ```
 
-Autres distributions : `pip install bleak PyQt6` (ou les paquets de ta distribution,
+Dépendances (Debian, Ubuntu, Kali) :
+
+```bash
+sudo apt install python3-pyqt6 python3-bleak
+```
+
+Autres distributions ou directement dans python : `pip install bleak PyQt6` (ou les paquets de ta distribution,
 voir le tableau plus haut).
 
 Puis :
