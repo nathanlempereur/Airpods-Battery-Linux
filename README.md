@@ -1,4 +1,4 @@
-# AirPods Battery Linux V.1.7.0
+# AirPods Battery Linux V.1.8.0
 
 ![Version](https://img.shields.io/badge/version-1.5.1-blue.svg)
 ![Status](https://img.shields.io/badge/status-Libre-orange)

@@ -15,11 +15,14 @@ Non épinglée, la fenêtre est un petit popup qui se ferme quand on clique aill
 entrée dans la barre des tâches (le jaune la réduit). Glisse la fenêtre
 n'importe où pour la déplacer.
 
-Le codec audio en cours (AAC, SBC...) est lu via `pactl` (PipeWire).
+Le codec audio en cours (AAC, SBC...) et le volume sont lus via `pactl` (PipeWire) :
+la case ▾ à côté du codec permet d'en choisir un autre, et la barre violette règle
+le volume des AirPods (clic, glisser ou molette).
 
 Option : --hidden pour démarrer uniquement dans la zone de notification.
 """
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -34,16 +37,16 @@ from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication,
                          QPolygonF, QRegion)
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-VERSION = "1.7.0"   # à garder identique au badge du README
+VERSION = "1.8.0"   # à garder identique au badge du README
 
 APPLE_ID = 0x004C
 RSSI_MIN = -70       # ignore les AirPods trop loin
 SCAN_SECONDS = 5     # durée d'un cycle de scan
 STALE_AFTER = 30     # secondes sans signal avant de griser
-CODEC_EVERY = 3      # secondes entre deux lectures du codec
+CODEC_EVERY = 2      # secondes entre deux lectures du codec et du volume
 
-state = {"info": None, "ts": 0.0, "error": None, "name": None,
-         "mac": None, "codec": None}
+state = {"info": None, "ts": 0.0, "error": None, "name": None, "mac": None,
+         "codec": None, "codec_id": None, "codecs": [], "sink": None, "volume": None}
 lock = threading.Lock()
 
 
@@ -103,18 +106,23 @@ def find_airpods():
     return None, None
 
 
-# ---------- codec audio en cours ----------
+# ---------- audio Bluetooth : codec et volume (PipeWire, via pactl) ----------
 CODEC_NAMES = {"sbc": "SBC", "sbc_xq": "SBC-XQ", "aac": "AAC", "msbc": "mSBC",
                "cvsd": "CVSD", "ldac": "LDAC", "aptx": "aptX", "aptx_hd": "aptX HD",
                "lc3": "LC3"}
 PROFILE_NAMES = {"a2dp-sink": "A2DP", "headset-head-unit": "HFP"}
+PACTL_ENV = {**os.environ, "LC_ALL": "C"}
 
 
-def get_codec(mac):
-    """Codec audio Bluetooth en cours (PipeWire, via pactl). None si indisponible."""
+def card_name(mac):
+    return "bluez_card." + mac.upper().replace(":", "_")
+
+
+def find_sink(mac):
+    """Sink Bluetooth des AirPods : {'sink', 'codec', 'profile', 'volume'} ou None."""
     try:
         out = subprocess.run(["pactl", "list", "sinks"], capture_output=True, text=True,
-                             timeout=4, env={**os.environ, "LC_ALL": "C"}).stdout
+                             timeout=4, env=PACTL_ENV).stdout
     except Exception:
         return None
     for block in re.split(r"(?m)^Sink #\d+", out):
@@ -132,14 +140,69 @@ def get_codec(mac):
             ok = bool(desc) and "airpods" in desc.group(1).lower()
         if not ok:
             continue
+        name = re.search(r"(?m)^[ \t]*Name:[ \t]*(\S+)", block)
         prof = re.search(r'api\.bluez5\.profile = "([^"]+)"', block)
-        name = CODEC_NAMES.get(codec.group(1), codec.group(1).upper())
-        proto = PROFILE_NAMES.get(prof.group(1)) if prof else None
-        return f"{name} · {proto}" if proto else name
+        vol = re.search(r"(?m)^[ \t]*Volume:.*?(\d+)%", block)
+        return {"sink": name.group(1) if name else None,
+                "codec": codec.group(1),
+                "profile": prof.group(1) if prof else None,
+                "volume": int(vol.group(1)) if vol else None}
     return None
 
 
+def label_codec(codec, profile):
+    name = CODEC_NAMES.get(codec, codec.upper())
+    proto = PROFILE_NAMES.get(profile) if profile else None
+    return f"{name} · {proto}" if proto else name
+
+
+def get_codec(mac):
+    """Codec audio Bluetooth en cours, sous forme de texte. None si indisponible."""
+    sink = find_sink(mac)
+    return label_codec(sink["codec"], sink["profile"]) if sink else None
+
+
+def list_codecs(mac):
+    """Codecs proposés par la carte Bluetooth (identifiants). [] si indisponible."""
+    if not mac:
+        return []
+    try:
+        out = subprocess.run(["pactl", "send-message", f"/card/{card_name(mac)}/bluez",
+                              "list-codecs"], capture_output=True, text=True,
+                             timeout=4, env=PACTL_ENV).stdout
+    except Exception:
+        return []
+    try:
+        data = json.loads(out)
+        names = [d.get("name") if isinstance(d, dict) else str(d) for d in data]
+    except Exception:
+        names = re.findall(r'"name"\s*:\s*"([^"]+)"', out)
+    return [n for n in names if n]
+
+
+def switch_codec(mac, codec_id):
+    try:
+        subprocess.run(["pactl", "send-message", f"/card/{card_name(mac)}/bluez",
+                        "switch-codec", json.dumps(codec_id)],
+                       capture_output=True, text=True, timeout=6, env=PACTL_ENV)
+    except Exception:
+        pass
+
+
+def set_volume(sink, percent):
+    try:
+        subprocess.run(["pactl", "set-sink-volume", sink, f"{int(percent)}%"],
+                       capture_output=True, timeout=3, env=PACTL_ENV)
+    except Exception:
+        pass
+
+
+def run_async(fn, *args):
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
 def run_codec_poller():
+    cache_key, cache_codecs = None, []
     while True:
         with lock:
             mac = state["mac"]
@@ -148,9 +211,20 @@ def run_codec_poller():
             if mac:
                 with lock:
                     state["mac"], state["name"] = mac, name
-        codec = get_codec(mac)
+        sink = find_sink(mac)
+        if sink:
+            key = (mac, sink["profile"])
+            if key != cache_key or not cache_codecs:   # liste relue seulement si besoin
+                cache_key, cache_codecs = key, list_codecs(mac)
+            codecs = cache_codecs
+        else:
+            cache_key, cache_codecs, codecs = None, [], []
         with lock:
-            state["codec"] = codec
+            state["codec"] = label_codec(sink["codec"], sink["profile"]) if sink else None
+            state["codec_id"] = sink["codec"] if sink else None
+            state["codecs"] = codecs
+            state["sink"] = sink["sink"] if sink else None
+            state["volume"] = sink["volume"] if sink else None
         time.sleep(CODEC_EVERY)
 
 
@@ -197,6 +271,7 @@ def run_scanner():
 # ---------- couleurs ----------
 RED = QColor(255, 69, 58)
 GRAY = QColor(142, 142, 147)
+PURPLE = QColor(191, 90, 242)   # barre de volume
 LIGHTS = [QColor("#ff5f57"), QColor("#febc2e"), QColor("#28c840")]  # fermer, réduire, épingler
 # dégradé de la jauge : plein = vert, puis jaune, orange, rouge quand ça descend
 STOPS = [(0, (255, 69, 58)), (25, (255, 159, 10)), (50, (255, 214, 10)),
@@ -215,9 +290,17 @@ def level_color(v):
 ITEMS = [("Gauche", "left"), ("Boîtier", "case"), ("Droit", "right")]
 
 
+MENU_QSS = """
+QMenu { background-color: #2a2a2e; color: #f2f2f7; border: 1px solid #4a4a50; padding: 4px; }
+QMenu::item { padding: 5px 22px 5px 14px; border-radius: 4px; }
+QMenu::item:selected { background-color: #bf5af2; color: white; }
+QMenu::item:disabled { color: #8e8e93; }
+"""
+
+
 # ---------- fenêtre façon macOS ----------
 class Card(QWidget):
-    W, H = 330, 212
+    W, H = 330, 246
     R = 12            # rayon des coins
     # non épinglée : popup sans entrée dans la barre des tâches
     # épinglée : vraie fenêtre au premier plan (réductible dans la barre des tâches)
@@ -243,7 +326,10 @@ class Card(QWidget):
         self.hover = False
         self.disp = {"left": 0.0, "right": 0.0, "case": 0.0}   # valeurs animées
         self.info, self.age, self.err, self.name = None, None, None, None
-        self.codec = None
+        self.codec, self.codec_id, self.codecs, self.sink = None, None, [], None
+        self.volume, self.vol_disp = None, 0.0
+        self.vol_drag, self.vol_hold_until, self.vol_last_send = False, 0.0, 0.0
+        self.menu_open, self.switching_until = False, 0.0
 
         self.font_ = QFont()
         self.font_.setFamilies(["SF Pro Text", "Inter", "Noto Sans", "Sans Serif"])
@@ -256,7 +342,14 @@ class Card(QWidget):
         with lock:
             info, ts, err, name, codec = (state["info"], state["ts"], state["error"],
                                           state["name"], state["codec"])
+            codec_id, codecs, sink, volume = (state["codec_id"], state["codecs"],
+                                              state["sink"], state["volume"])
         self.info, self.err, self.name, self.codec = info, err, name, codec
+        self.codec_id, self.codecs, self.sink = codec_id, codecs, sink
+        if not self.vol_drag and time.monotonic() > self.vol_hold_until:
+            self.volume = volume
+        target = self.volume if self.volume is not None else 0
+        self.vol_disp = target if self.vol_drag else self.vol_disp + (target - self.vol_disp) * 0.25
         self.age = (time.time() - ts) if info else None
         for key in self.disp:
             target = (info[key][0] or 0) if info else 0
@@ -281,7 +374,85 @@ class Card(QWidget):
     def group_rect(self):
         return QRectF(8, 7, 66, 24)
 
+    # -- géométrie du codec et du volume --
+    CODEC_Y = 158          # ligne du codec
+    VOL_Y = 196            # centre de la barre de volume
+
+    def _codec_text(self):
+        if time.monotonic() < self.switching_until:
+            return "Codec : changement…"
+        return f"Codec : {self.codec}" if self.codec else "Codec : indisponible"
+
+    def _codec_layout(self):
+        """(police, texte, rectangle du texte, rectangle de la case ▾)."""
+        cf = QFont(self.font_)
+        cf.setPixelSize(12)
+        text = self._codec_text()
+        tw = QFontMetrics(cf).horizontalAdvance(text)
+        has_box = bool(self.codec)
+        x0 = (self.W - (tw + (30 if has_box else 0))) / 2
+        text_rect = QRectF(x0, self.CODEC_Y, tw, 18)
+        box = QRectF(x0 + tw + 8, self.CODEC_Y + 1, 22, 16) if has_box else QRectF()
+        return cf, text, text_rect, box
+
+    def vol_track(self):
+        return QRectF(24, self.VOL_Y - 3, self.W - 90, 6)
+
+    def vol_hit_rect(self):
+        return QRectF(14, self.VOL_Y - 12, self.W - 80, 24)
+
+    def _vol_from_x(self, x):
+        t = self.vol_track()
+        return max(0, min(100, round((x - t.x()) / t.width() * 100)))
+
+    def _apply_volume(self, v, final=False):
+        self.volume = v
+        self.vol_hold_until = time.monotonic() + 2.0      # évite que la lecture le « remette »
+        now = time.monotonic()
+        if self.sink and (final or now - self.vol_last_send > 0.08):
+            self.vol_last_send = now
+            run_async(set_volume, self.sink, v)
+
+    def open_codec_menu(self):
+        with lock:
+            mac = state["mac"]
+        menu = QMenu(self)
+        menu.setStyleSheet(MENU_QSS)
+        if not self.codecs:
+            menu.addAction("Liste des codecs indisponible").setEnabled(False)
+        else:
+            for cid in self.codecs:
+                act = menu.addAction(CODEC_NAMES.get(cid, cid.upper()))
+                act.setCheckable(True)
+                act.setChecked(cid == self.codec_id)
+                act.setData(cid)
+        box = self._codec_layout()[3]
+        self.menu_open = True
+        chosen = menu.exec(self.mapToGlobal(box.bottomLeft().toPoint()))
+        self.menu_open = False
+        self.activateWindow()
+        cid = chosen.data() if chosen is not None else None
+        if cid and cid != self.codec_id and mac:
+            self.switching_until = time.monotonic() + 3.0
+            run_async(switch_codec, mac, cid)
+
+    def wheelEvent(self, e):
+        if self.sink and self.volume is not None and self.vol_hit_rect().contains(e.position()):
+            step = 5 if e.angleDelta().y() > 0 else -5
+            self._apply_volume(max(0, min(100, self.volume + step)), final=True)
+        else:
+            super().wheelEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.vol_drag:
+            self.vol_drag = False
+            if self.volume is not None:
+                self._apply_volume(self.volume, final=True)
+
     def mouseMoveEvent(self, e):
+        if self.vol_drag:
+            self._apply_volume(self._vol_from_x(e.position().x()))
+            return
         h = self.group_rect().contains(e.position())
         if h != self.hover:
             self.hover = h
@@ -298,7 +469,8 @@ class Card(QWidget):
         return super().event(e)
 
     def _auto_hide(self):
-        if self.isVisible() and not self.pinned and not self.isActiveWindow():
+        if (self.isVisible() and not self.pinned and not self.menu_open\
+                and not self.isActiveWindow()):
             self.last_auto_hide = time.monotonic()
             self.hide()
 
@@ -322,6 +494,11 @@ class Card(QWidget):
             self.showMinimized() if (self.pinned or not self.tray_ok) else self.hide()
         elif i == 2:
             self.set_pinned(not self.pinned)
+        elif self.codec and self._codec_layout()[3].contains(e.position()):
+            self.open_codec_menu()
+        elif self.sink and self.vol_hit_rect().contains(e.position()):
+            self.vol_drag = True
+            self._apply_volume(self._vol_from_x(e.position().x()))
         elif self.windowHandle():
             self.windowHandle().startSystemMove()
 
@@ -429,13 +606,40 @@ class Card(QWidget):
             p.drawText(QRectF(cx - cell / 2, cy + d / 2 + 6, cell, 18),
                        Qt.AlignmentFlag.AlignCenter, label)
 
-        # codec audio en cours
-        cf = QFont(self.font_)
-        cf.setPixelSize(12)
+        # codec audio en cours + case pour en choisir un autre
+        cf, ctext, trect, box = self._codec_layout()
         p.setFont(cf)
         p.setPen(QColor(255, 255, 255, 175 if self.codec else 100))
-        p.drawText(QRectF(0, cy + d / 2 + 30, W, 18), Qt.AlignmentFlag.AlignCenter,
-                   f"Codec : {self.codec}" if self.codec else "Codec : indisponible")
+        p.drawText(trect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ctext)
+        if self.codec:
+            p.setPen(QPen(QColor(255, 255, 255, 60), 1))
+            p.setBrush(QColor(255, 255, 255, 28))
+            p.drawRoundedRect(box, 4, 4)
+            p.setPen(QPen(QColor(255, 255, 255, 210), 1.6, Qt.PenStyle.SolidLine,
+                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            bx, by = box.x(), box.y()
+            p.drawPolyline(QPolygonF([QPointF(bx + 7, by + 6), QPointF(bx + 11, by + 10),
+                                      QPointF(bx + 15, by + 6)]))
+
+        # volume : barre violette
+        has_vol = self.sink is not None and self.volume is not None
+        track = self.vol_track()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 30))
+        p.drawRoundedRect(track, 3, 3)
+        v = max(0.0, min(100.0, self.vol_disp))
+        if has_vol:
+            fw = track.width() * v / 100
+            if fw > 0.5:
+                p.setBrush(PURPLE)
+                p.drawRoundedRect(QRectF(track.x(), track.y(), max(fw, 6), track.height()), 3, 3)
+            p.setBrush(QColor(255, 255, 255))
+            p.drawEllipse(QPointF(track.x() + fw, self.VOL_Y), 6, 6)
+        p.setFont(lf)
+        p.setPen(QColor(255, 255, 255, 200 if has_vol else 100))
+        p.drawText(QRectF(W - 62, self.VOL_Y - 10, 40, 20),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"{int(round(v))}%" if has_vol else "—")
 
         # état en bas
         if self.err:
